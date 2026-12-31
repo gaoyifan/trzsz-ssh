@@ -38,9 +38,7 @@ import (
 )
 
 func TestParseTsshdPortRanges(t *testing.T) {
-	enableWarning := enableWarningLogging
-	enableWarningLogging = false
-	defer func() { enableWarningLogging = enableWarning }()
+	defer disableWarningForTest()()
 
 	assert := assert.New(t)
 	assert.Equal([][2]uint16{{22, 22}}, parseTsshdPortRanges("22"))
@@ -122,14 +120,8 @@ func (c *testSshClient) DialUDP(string, string, time.Duration) (tsshd.PacketConn
 }
 
 func TestUdpLoginKeepsTCPClientOpenWhenTsshdStartFails(t *testing.T) {
-	enableWarning := enableWarningLogging
-	origUserConfig := userConfig
-	enableWarningLogging = false
-	userConfig = &tsshConfig{}
-	defer func() {
-		enableWarningLogging = enableWarning
-		userConfig = origUserConfig
-	}()
+	defer disableWarningForTest()()
+	defer setUserConfigForTest(&tsshConfig{})()
 
 	client := &testSshClient{}
 	param := &sshParam{
@@ -141,6 +133,28 @@ func TestUdpLoginKeepsTCPClientOpenWhenTsshdStartFails(t *testing.T) {
 	udpClient, err := udpLogin(param, client)
 	assert.Nil(t, udpClient)
 
-	assert.True(t, isTsshdStartHintError(err), "err = %v", err)
+	assert.ErrorIs(t, err, errTsshdStart)
 	assert.False(t, client.closed)
+}
+
+func TestGetNetworkAddressFamily(t *testing.T) {
+	defer setUserConfigForTest(&tsshConfig{})()
+
+	assert := assert.New(t)
+	check := func(args *sshArgs, expectIPv4, expectIPv6 bool) {
+		t.Helper()
+		_, ipv4, ipv6 := getNetworkAddressFamily(args)
+		assert.Equal(expectIPv4, ipv4)
+		assert.Equal(expectIPv6, ipv6)
+	}
+	withFamily := func(family string) *sshArgs {
+		return &sshArgs{Option: sshOption{map[string][]string{"addressfamily": {family}}}}
+	}
+
+	check(&sshArgs{}, false, false)
+	check(&sshArgs{IPv4Only: true}, true, false)
+	check(&sshArgs{IPv6Only: true}, false, true)
+	check(withFamily("inet"), true, false)
+	check(withFamily("inet6"), false, true)
+	check(withFamily("any"), false, false)
 }

@@ -9,9 +9,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.26"
       - name: make test
-        run: make test
+        run: make test GO_TEST='go test -race'
   go-test-on-macos:
     runs-on: macos-latest
     steps:
@@ -20,9 +20,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.26"
       - name: make test
-        run: make test
+        run: make test GO_TEST='go test -race'
   go-test-on-windows:
     runs-on: windows-latest
     steps:
@@ -31,9 +31,24 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v6
         with:
-          go-version: "1.25"
+          go-version: "1.26"
       - name: make test
-        run: make test
+        run: make test GO_TEST='go test -race'
+  go-release-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout trzsz-ssh
+        uses: actions/checkout@v6
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v1"
+          args: release --clean --snapshot --skip=publish
   test-win7-patch:
     runs-on: ubuntu-latest
     steps:
@@ -41,8 +56,8 @@ jobs:
         uses: actions/checkout@v6
       - name: Set up Go
         run: |
-          wget -q https://github.com/thongtech/go-legacy-win7/releases/download/v1.25.7-1/go-legacy-win7-1.25.7-1.linux_amd64.tar.gz -O /tmp/go.tar.gz
-          tar -C $HOME -xzf /tmp/go.tar.gz
+          wget -q https://github.com/thongtech/go-legacy-win7/releases/download/v1.26.12-1/go-legacy-win7-1.26.12-1.linux_amd64.tar.gz -O /tmp/go.tar.gz
+          tar -C "$HOME" -xzf /tmp/go.tar.gz
       - name: Build trzsz-ssh
         run: |
           export GOROOT=$HOME/go-legacy-win7
@@ -50,6 +65,6 @@ jobs:
           export PATH=$GOROOT/bin:$GOPATH/bin:$PATH
           which go
           go version
-          make test
+          CGO_ENABLED=1 make test GO_TEST='go test -race'
           GOOS=windows GOARCH=386 go build -o tssh_win7_i386/ ./cmd/tssh/
           GOOS=windows GOARCH=amd64 go build -o tssh_win7_x86_64/ ./cmd/tssh/

@@ -25,6 +25,7 @@ SOFTWARE.
 package tssh
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -255,6 +256,9 @@ type sshConnection struct {
 	closeMu   sync.Mutex
 	exited    atomic.Bool
 	waitWarn  sync.WaitGroup
+	startEOF  bool
+	exitCode  atomic.Pointer[int]
+	terminal  *terminalController
 }
 
 func (c *sshConnection) Close() {
@@ -279,21 +283,25 @@ func (c *sshConnection) waitUntilExit() int {
 	go func() {
 		defer close(done)
 
-		if err := c.session.Wait(); err != nil && enableWarningLogging && !c.exited.Load() {
+		if err := c.session.Wait(); err != nil && enableWarningLogging && !c.exited.Load() && !c.startEOF {
 			var msg string
 			switch e := err.(type) {
 			case *ssh.ExitError:
-				msg = e.String()
+				if e.Signal() != "" || e.Msg() != "" {
+					msg = e.String()
+				}
 			case *ssh.ExitMissingError:
 				msg = "Connection lost: possible network interruption"
 			default:
 				msg = fmt.Sprintf("Connection error: %v", err)
 			}
 
-			if isTerminal && c.tty {
-				_, _ = os.Stderr.Write([]byte("\n\r")) // make the top message still visible after exiting
+			if msg != "" {
+				if isTerminal && c.tty {
+					_, _ = os.Stderr.Write([]byte("\n\r")) // make the top message still visible after exiting
+				}
+				warning("%s", msg)
 			}
-			warning("%s", msg)
 		}
 
 		done <- c.session.GetExitCode()
@@ -302,18 +310,29 @@ func (c *sshConnection) waitUntilExit() int {
 	select {
 	case code := <-c.exitChan:
 		debug("force exit with code: %d", code)
-		return code
+		c.exitCode.CompareAndSwap(nil, &code)
 	case code := <-done:
 		wantExit.Store(true)
 		c.waitWarn.Wait()
 		debug("session wait completed with code: %d", code)
-		return code
+		c.exitCode.CompareAndSwap(nil, &code)
 	}
+
+	return *c.exitCode.Load()
 }
 
 func (c *sshConnection) forceExit(code int, cause string) {
 	if !c.exited.CompareAndSwap(false, true) {
 		return
+	}
+
+	c.exitCode.CompareAndSwap(nil, &code)
+
+	if lastJumpUdpClient != nil {
+		if notif := lastJumpUdpClient.notifModel.Load(); notif != nil {
+			notif.clientExiting.Store(true)
+			notif.renderView(true, false)
+		}
 	}
 
 	verb, detach := "Exited", false
@@ -380,6 +399,7 @@ type sshSessionWrapper struct {
 	ssh.Session
 	height int
 	width  int
+	code   int
 }
 
 func (s *sshSessionWrapper) RequestPty(term string, height, width int, termmodes ssh.TerminalModes) error {
@@ -397,7 +417,9 @@ func (s *sshSessionWrapper) RedrawScreen(discardPreviousOutput bool) error {
 		return fmt.Errorf("invalid terminal size: width=%d height=%d", s.width, s.height)
 	}
 	height, width := s.height, s.width
-	_ = s.WindowChange(height, width+1)
+	if err := s.WindowChange(height, width+1); err != nil {
+		return err
+	}
 	time.Sleep(10 * time.Millisecond) // fix redraw issue in `screen`
 	return s.WindowChange(height, width)
 }
@@ -406,8 +428,18 @@ func (s *sshSessionWrapper) GetTerminalWidth() int {
 	return s.width
 }
 
+func (s *sshSessionWrapper) Wait() error {
+	err := s.Session.Wait()
+	if err == nil {
+		s.code = 0
+	} else if exitErr, ok := err.(*ssh.ExitError); ok {
+		s.code = exitErr.ExitStatus()
+	}
+	return err
+}
+
 func (s *sshSessionWrapper) GetExitCode() int {
-	return 0
+	return s.code
 }
 
 type sshClientWrapper struct {
@@ -428,7 +460,7 @@ func (c *sshClientWrapper) NewSession() (SshSession, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sshSessionWrapper{*session, 0, 0}, nil
+	return &sshSessionWrapper{Session: *session, height: 0, width: 0, code: -1}, nil
 }
 
 func (c *sshClientWrapper) DialTimeout(network, addr string, timeout time.Duration) (conn net.Conn, err error) {
@@ -447,7 +479,7 @@ func (c *sshClientWrapper) Listen(network, addr string) (net.Listener, error) {
 }
 
 func (c *sshClientWrapper) ListenUDP(network, addr string) (PacketListener, error) {
-	return nil, fmt.Errorf("ListenUDP requires UDP mode")
+	return nil, errors.New("ListenUDP requires UDP mode")
 }
 
 func (c *sshClientWrapper) HandleChannelOpen(channelType string) <-chan ssh.NewChannel {
@@ -459,7 +491,7 @@ func (c *sshClientWrapper) SendRequest(name string, wantReply bool, payload []by
 }
 
 func (c *sshClientWrapper) DialUDP(network, addr string, timeout time.Duration) (PacketConn, error) {
-	return nil, fmt.Errorf("DialUDP requires UDP mode")
+	return nil, errors.New("DialUDP requires UDP mode")
 }
 
 func sshNewClient(c ssh.Conn, chans <-chan ssh.NewChannel, reqs <-chan *ssh.Request) SshClient {

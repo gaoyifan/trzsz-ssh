@@ -114,14 +114,6 @@ func (c *sshUdpClient) Wait() error {
 	return c.SshUdpClient.Wait()
 }
 
-func (c *sshUdpClient) exit(code int, cause string) {
-	if notif := c.notifModel.Load(); notif != nil {
-		notif.clientExiting.Store(true)
-		notif.renderView(true, false)
-	}
-	c.sshConn.Load().forceExit(code, cause)
-}
-
 func (c *sshUdpClient) debug(format string, a ...any) {
 	if !enableDebugLogging {
 		return
@@ -138,7 +130,8 @@ func (c *sshUdpClient) udpKeepAlive() {
 	for !c.IsClosed() {
 		if c.sshConn.Load() != nil && time.Since(time.UnixMilli(c.GetLastActiveTime())) > c.aliveTimeout {
 			c.debug("alive timeout for %v", c.aliveTimeout)
-			c.exit(kExitCodeUdpTimeout, fmt.Sprintf("lost connection and timeout after %s", formatSshTime(uint32(c.aliveTimeout/time.Second))))
+			c.sshConn.Load().forceExit(kExitCodeUdpTimeout,
+				fmt.Sprintf("lost connection and timeout after %s", formatSshTime(uint32(c.aliveTimeout/time.Second))))
 			return
 		}
 
@@ -151,7 +144,7 @@ func (c *sshUdpClient) udpKeepAlive() {
 }
 
 func (c *sshUdpClient) getConnLostStatus() string {
-	return fmt.Sprintf("Oops, looks like the connection to the server was lost, trying to reconnect for %s/%s.",
+	return fmt.Sprintf("Oops, looks like the connection to the server was lost. Trying to reconnect... (%s/%s)",
 		formatSshTime(uint32(time.Since(time.UnixMilli(c.GetLastActiveTime()))/time.Second)),
 		formatSshTime(uint32(c.aliveTimeout/time.Second)))
 }
@@ -184,16 +177,23 @@ func (c *sshUdpClient) notifyConnectionLost() {
 var lastJumpUdpClient *sshUdpClient
 var globalUdpAliveTimeout time.Duration
 
-const tsshdStartHint = "Have you installed tsshd on your server?"
-
-func isTsshdStartHintError(err error) bool {
-	return err != nil && strings.Contains(err.Error(), tsshdStartHint)
-}
+var errTsshdStart = errors.New("session wait failed")
 
 func quitCallback(name, reason string) {
-	for lastJumpUdpClient == nil || lastJumpUdpClient.sshConn.Load() == nil {
-		time.Sleep(10 * time.Millisecond) // waiting for sshConn to be initialized
+	// Wait up to 10 seconds for lastJumpUdpClient and sshConn to be initialized
+	for range 1000 {
+		if lastJumpUdpClient != nil && lastJumpUdpClient.sshConn.Load() != nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+
+	if lastJumpUdpClient == nil || lastJumpUdpClient.sshConn.Load() == nil {
+		warning("quitCallback failed: lastJumpUdpClient [%v] or sshConn not initialized within timeout (name: %s, reason: %s)",
+			lastJumpUdpClient, name, reason)
+		return
+	}
+
 	lastJumpUdpClient.sshConn.Load().forceExit(kExitCodeSignalKill, fmt.Sprintf("[%s] %s", name, reason))
 }
 
@@ -208,7 +208,7 @@ func initGlobalUdpAliveTimeout(args *sshArgs) {
 
 func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error) {
 	defer func() {
-		if err == nil || !isTsshdStartHintError(err) {
+		if !errors.Is(err, errTsshdStart) {
 			_ = tcpClient.Close()
 		}
 	}()
@@ -232,6 +232,11 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 		}
 	}
 
+	var tcpMode bool
+	if strings.EqualFold(getExOptionConfig(args, "UdpProxyMode"), "tcp") {
+		tcpMode = true
+	}
+
 	var proxyClient *sshUdpClient
 	if param.proxy != nil {
 		var ok bool
@@ -242,6 +247,8 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 		if mtu == 0 {
 			mtu = proxyClient.GetMaxDatagramSize()
 		}
+	} else if param.command != "" {
+		tcpMode = true // proxy command implies tcp
 	}
 
 	// start tsshd
@@ -250,7 +257,7 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 	connectTimeout := getConnectTimeout(args)
 	sessionName := getExOptionConfig(args, "UdpSessionName")
 	var tsshdCmdBuf *strings.Builder
-	if args.Attach || strings.ToLower(getExOptionConfig(args, "UdpSessionAttach")) == "yes" {
+	if args.Attach || strings.EqualFold(getExOptionConfig(args, "UdpSessionAttach"), "yes") {
 		attachMode = true
 		var err error
 		tsshdCmdBuf, err = attachToSession(tcpClient, tsshdPath, sessionName)
@@ -263,20 +270,36 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 			warning("falling back to new session due to attach failed: %v", err)
 		}
 		if tsshdCmdBuf == nil {
-			tsshdCmdBuf = getTsshdCommand(param, tsshdPath, mtu, connectTimeout)
+			tsshdCmdBuf = getTsshdCommand(param, tsshdPath, mtu, tcpMode, connectTimeout)
 			if attachMode {
 				tsshdCmdBuf.WriteString(" --attachable --socket")
 			}
 		}
 	} else {
-		tsshdCmdBuf = getTsshdCommand(param, tsshdPath, mtu, connectTimeout)
+		tsshdCmdBuf = getTsshdCommand(param, tsshdPath, mtu, tcpMode, connectTimeout)
 	}
 	tsshdCmd := tsshdCmdBuf.String()
 	debug("udp login to [%s] tsshd command: %s", args.Destination, tsshdCmd)
 
 	serverInfo, err := startTsshdServer(args, tcpClient, tsshdCmd)
 	if err != nil {
-		return nil, fmt.Errorf("udp login to [%s] start tsshd on remote failed: %v", args.Destination, err)
+		return nil, fmt.Errorf("udp login to [%s] start tsshd on remote failed: %w", args.Destination, err)
+	}
+
+	// proxy command
+	var proxyCmd string
+	if proxyClient == nil && param.command != "" {
+		if !containsToken(param.command, 'p') {
+			return nil, fmt.Errorf("proxy command [%s] must use %%p to connect to the dynamically allocated tsshd port", param.command)
+		}
+		udpParam := *param
+		udpParam.port = strconv.Itoa(serverInfo.Port)
+		expandedCommand, err := expandTokens(param.command, &udpParam, "%hnpr")
+		if err != nil {
+			return nil, fmt.Errorf("expand proxy command [%s] failed: %v", param.command, err)
+		}
+		proxyCmd = resolveHomeDir(expandedCommand)
+		debug("udp proxy command: %s", proxyCmd)
 	}
 
 	// udp config
@@ -291,11 +314,8 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 	intervalTime := min(globalUdpAliveTimeout/10, min(heartbeatTimeout, reconnectTimeout)/3)
 	debug("udp keep alive interval time [%v] for [%s]", intervalTime, args.Destination)
 
-	ipv4, ipv6 := param.ipv4, param.ipv6
-	if ipv4 == ipv6 { // (ipv4 && ipv6) || (!ipv4 && !ipv6)
-		// If the IP version is ambiguous from the current SSH connection (e.g., via ControlPath), fall back to user settings.
-		_, ipv4, ipv6 = getNetworkAddressFamily(args)
-	}
+	// Pass a family only if the user set one. Otherwise tsshd tries both.
+	_, ipv4, ipv6 := getNetworkAddressFamily(args)
 
 	// new udp client
 	udpClient := &sshUdpClient{
@@ -309,21 +329,24 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 	}
 	tsshdAddr := joinHostPort(param.host, strconv.Itoa(serverInfo.Port))
 	clientOpts := &tsshd.UdpClientOptions{
-		EnableDebugging:  enableDebugLogging,
-		EnableWarning:    enableWarningLogging,
-		IPv4:             ipv4,
-		IPv6:             ipv6,
-		TsshdAddr:        tsshdAddr,
-		SessionName:      sessionName,
-		ServerInfo:       serverInfo,
-		AliveTimeout:     globalUdpAliveTimeout,
-		IntervalTime:     intervalTime,
-		ConnectTimeout:   connectTimeout,
-		HeartbeatTimeout: heartbeatTimeout,
-		DebugFunc:        func(msec int64, msg string) { writeDebugLog(msec, args.Destination, msg) },
-		WarningFunc:      func(msg string) { warning("udp [%s] %s", args.Destination, msg) },
-		QuitCallback:     func(reason string) { quitCallback(args.Destination, reason) },
-		DiscardCallback:  handleTmuxDiscardedInput,
+		EnableDebugging:      enableDebugLogging,
+		EnableWarning:        enableWarningLogging,
+		IPv4:                 ipv4,
+		IPv6:                 ipv6,
+		TsshdAddr:            tsshdAddr,
+		SessionName:          sessionName,
+		ServerInfo:           serverInfo,
+		AliveTimeout:         globalUdpAliveTimeout,
+		IntervalTime:         intervalTime,
+		ConnectTimeout:       connectTimeout,
+		HeartbeatTimeout:     heartbeatTimeout,
+		DebugFunc:            func(msec int64, msg string) { writeDebugLog(msec, args.Destination, msg) },
+		WarningFunc:          func(msg string) { warning("udp [%s] %s", args.Destination, msg) },
+		QuitCallback:         func(reason string) { quitCallback(args.Destination, reason) },
+		DiscardCallback:      handleTmuxDiscardedInput,
+		ProxyCommand:         proxyCmd,
+		ShouldPauseReconnect: shouldPauseReconnect,
+		Compression:          getExOptionConfig(args, "UdpCompression"),
 	}
 
 	if param.proxy != nil {
@@ -331,6 +354,17 @@ func udpLogin(param *sshParam, tcpClient SshClient) (client SshClient, err error
 		debug("udp login to [%s] via proxy jump [%s] addr: %s", args.Destination, param.proxy.name, tsshdAddr)
 	} else {
 		debug("udp login to [%s] tsshd server addr: %s", param.args.Destination, tsshdAddr)
+	}
+
+	if strings.EqualFold(userConfig.setTerminalTitle, "rtt") {
+		clientOpts.RttCallback = func(rtt int64) {
+			if lastJumpUdpClient == nil {
+				return
+			}
+			if sshConn := lastJumpUdpClient.sshConn.Load(); sshConn != nil && sshConn.client == udpClient {
+				setTerminalTitle(fmt.Sprintf("%s %dms", args.Destination, rtt))
+			}
+		}
 	}
 
 	udpClient.SshUdpClient, err = tsshd.NewSshUdpClient(clientOpts)
@@ -392,7 +426,7 @@ func startTsshdServer(args *sshArgs, tcpClient SshClient, tsshdCmd string) (*tss
 
 	if err := session.Wait(); err != nil {
 		var builder strings.Builder
-		fmt.Fprintf(&builder, "session wait failed: %v", err)
+		builder.WriteString(err.Error())
 		if outMsg, _ := readConsoleOutput(serverOut); outMsg != "" {
 			builder.WriteByte('\n')
 			builder.WriteString(outMsg)
@@ -401,7 +435,7 @@ func startTsshdServer(args *sshArgs, tcpClient SshClient, tsshdCmd string) (*tss
 			builder.WriteByte('\n')
 			builder.WriteString(errMsg)
 		}
-		return nil, fmt.Errorf("%s\r\n%s", builder.String(),
+		return nil, fmt.Errorf("%w: %s\r\n%s", errTsshdStart, builder.String(),
 			"\033[0;36mHint:\033[0m Have you installed tsshd on your server? You may need to specify the path to tsshd.")
 	}
 
@@ -413,7 +447,7 @@ func startTsshdServer(args *sshArgs, tcpClient SshClient, tsshdCmd string) (*tss
 		if err != nil {
 			return nil, fmt.Errorf("read stdout output failed: %v", err)
 		}
-		return nil, fmt.Errorf("stdout and stderr are both empty")
+		return nil, errors.New("stdout and stderr are both empty")
 	}
 
 	pos := strings.LastIndexByte(output, '\a')
@@ -452,7 +486,7 @@ func getTsshdPath(args *sshArgs) string {
 	return "tsshd"
 }
 
-func getTsshdCommand(param *sshParam, tsshdPath string, mtu uint16, connectTimeout time.Duration) *strings.Builder {
+func getTsshdCommand(param *sshParam, tsshdPath string, mtu uint16, tcpMode bool, connectTimeout time.Duration) *strings.Builder {
 	args := param.args
 	var buf strings.Builder
 	buf.WriteString(tsshdPath)
@@ -460,7 +494,7 @@ func getTsshdCommand(param *sshParam, tsshdPath string, mtu uint16, connectTimeo
 	if param.udpMode == kUdpModeKcp {
 		buf.WriteString(" --kcp")
 	}
-	if udpProxyMode := strings.ToLower(getExOptionConfig(args, "UdpProxyMode")); udpProxyMode == "tcp" {
+	if tcpMode {
 		buf.WriteString(" --tcp")
 	}
 	if enableDebugLogging {
@@ -604,10 +638,14 @@ func getUdpTimeoutConfig(args *sshArgs, timeoutOption string, defaultTimeout tim
 }
 
 func getUdpMode(args *sshArgs) udpModeType {
+	if args.TCP {
+		return kUdpModeNo
+	}
+
 	if udpMode := args.Option.get("UdpMode"); udpMode != "" {
 		switch strings.ToLower(udpMode) {
 		case "no":
-			if args.UDP || args.KCP {
+			if args.UDP || args.KCP || args.QUIC || args.Attach {
 				warning("disable UDP mode since -oUdpMode=No")
 			}
 			return kUdpModeNo
@@ -625,8 +663,11 @@ func getUdpMode(args *sshArgs) udpModeType {
 	if args.KCP {
 		return kUdpModeKcp
 	}
+	if args.QUIC {
+		return kUdpModeQuic
+	}
 
-	udpMode := getExConfig(args.Destination, "UdpMode")
+	udpMode := getExConfig(args, "UdpMode")
 	switch strings.ToLower(udpMode) {
 	case "", "no":
 		break

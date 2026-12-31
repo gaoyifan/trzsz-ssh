@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -35,8 +36,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-
-	"github.com/trzsz/ssh_config"
 )
 
 const kSshX11Proto = "MIT-MAGIC-COOKIE-1"
@@ -80,7 +79,7 @@ func getXauthInfo(args *sshArgs, display string, trusted bool, timeout uint32) (
 func genListXauthInfo(args *sshArgs, display string, trusted bool, timeout uint32) (*xauthInfo, error) {
 	xauthPath := getXauthPath(args)
 	if xauthPath == "" {
-		return nil, fmt.Errorf("no xauth program")
+		return nil, errors.New("no xauth program")
 	}
 
 	if strings.HasPrefix(display, "/") {
@@ -138,7 +137,6 @@ func genListXauthInfo(args *sshArgs, display string, trusted bool, timeout uint3
 }
 
 func getXauthPath(args *sshArgs) string {
-	ssh_config.SetDefault("XAuthLocation", "")
 	xauthPath := getOptionConfig(args, "XAuthLocation")
 	if xauthPath != "" {
 		if isFileExist(xauthPath) {

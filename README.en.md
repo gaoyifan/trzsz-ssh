@@ -162,7 +162,7 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
 
   </details>
 
-- Install with Go ( Requires go 1.25 or later )
+- Install with Go ( Requires go 1.26 or later )
 
   <details><summary><code>go install github.com/trzsz/trzsz-ssh/cmd/tssh@latest</code></summary>
 
@@ -178,7 +178,7 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
 
   </details>
 
-- Build from source ( Requires go 1.25 or later )
+- Build from source ( Requires go 1.26 or later )
 
   <details><summary><code>sudo make install</code></summary>
 
@@ -215,7 +215,7 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
 
 - Before use, you need to configure `~/.ssh/config` (for Windows, it is `C:\Users\xxx\.ssh\config`, replace `xxx` with your username).
 
-- For how to configure `~/.ssh/config`, please refer to the documentation of [openssh](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html). `Match exec` is supported only when `UseOpenSSHConfig` is enabled (see configuration below).
+- For how to configure `~/.ssh/config`, please refer to the documentation of [openssh](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html). The built-in parser supports `Match all` and a standalone `Match host`; other criteria, combined criteria, and `Match exec` require `UseOpenSSHConfig` to be enabled (see configuration below).
 
 - Running `tssh` without arguments will open the login prompt. If there are arguments except destination will also open the login prompt.
 
@@ -416,7 +416,7 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
     DragFileUploadCommand rz
   ```
 
-- Not only the server, but also the local computer needs to install `lrzsz`. For Windows, you can download from [lrzsz-win32](https://github.com/trzsz/lrzsz-win32/releases), unzip and add to `PATH` environment, or install it as follows:
+- Not only the server, but also the local computer needs to install `lrzsz`. For Windows, you can download from [trzsz/lrzsz](https://github.com/trzsz/lrzsz/releases), unzip and add to `PATH` environment, or install it as follows:
 
   ```
   scoop install lrzsz / choco install lrzsz / winget install lrzsz
@@ -429,7 +429,7 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
 - You can use the `--upload-file` argument to specify file to upload directly in the command line, and `cd` to the save path and specify the `rz` command with arguments after the server, such as:
 
   ```sh
-  tssh --upload-file /path/to/file1 --upload-file /path/to/file2 xxx_server 'cd /tmp/ && rz -yeb'
+  tssh --zmodem --upload-file /path/to/file1 --upload-file /path/to/file2 xxx_server 'cd /tmp/ && rz -yeb'
   ```
 
 - You can use `sz` in the command line to directly download files to your local computer. You can also use the `--download-path` argument to specify the path for local saving, such as:
@@ -508,6 +508,28 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
       #!! ExpectSendText2 echo tssh expect\r  # Configures the second automated input (plaintext), specify \r to send enter
       # Choose either ExpectSendPass? or ExpectSendText? for each interaction; if both are configured, ExpectSendPass? has higher priority
   ```
+
+- Supports configuring `ExpectRegex?` to match the raw server output with Go regular expressions and capture dynamic content for later input:
+
+  ```
+  Host bastion
+      #!! ExpectCount 3  # Configures the number of automated interactions, default is 0 which means no automated interaction
+      #!! ExpectRegex1 Opt>  # Configures the first automated interaction regular expression. Choose either ExpectRegex? or ExpectPattern?; if both are configured, ExpectRegex? takes precedence
+      #!! ExpectSendText1 ls 192.0.2.10\r  # Run the query command
+      #!! ExpectRegex2 (\d{3}):.*192\.0\.2\.10  # Match the output and capture the target server id (for example 006)
+      #!! ExpectSendText2 q\r  # Exit the query result
+      #!! ExpectRegex3 Shell\]\$  # Match the shell prompt
+      #!! ExpectSendText3 open %1\r  # Reference the first capture group of ExpectRegex2 and enter the id automatically
+  ```
+
+  - `ExpectRegex?` uses Go regular expression syntax and matches the raw output returned by the server, not the escaped output shown by `--debug`.
+  - Capture group indices increase globally across all `ExpectRegex?` matches. For example, the first match assigns `%1` to `%3` and the second match starts at `%4`; an index never changes after it is assigned.
+  - Indices greater than 9 use the `%{10}` syntax, and `%1` is equivalent to `%{1}`.
+  - Named captures remain available across all matches and can be referenced as `%{name}`, for example `(?P<id>\d{3})`. Named captures are recommended for references that span multiple steps.
+  - `ExpectRegex?` expands `%h`, `%p`, `%r`, `%n`, `%l`, `%L`, and `%j`; `%%` means a literal `%`. Expanded values are treated as literal text and their regex metacharacters are escaped, so `%n` expanding to `192.0.2.10` becomes `192\.0\.2\.10` without manual escaping.
+  - If both `ExpectRegex?` and `ExpectPattern?` are configured, `ExpectRegex?` takes precedence.
+  - If the target server IP needs to be specified on the command line, set the `Host` alias to the target IP and `HostName` to the bastion host, then use `%n` in `ExpectSendText?`.
+  - If the server output is a TUI list (using ESC cursor control instead of newlines), `.*` can match across rows; use `[^\x1b\r\n]*` to stay within one row.
 
 - Before each `ExpectPattern?` match, one or multiple optional matches can be configured as follows:
 
@@ -755,49 +777,116 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
 
 ### Custom Configuration
 
-- The following custom configurations are supported in `$XDG_CONFIG_HOME/tssh/tssh.conf` ( or `~/.tssh.conf`, `C:\Users\your_name\.tssh.conf` on Windows):
+The following custom configurations are supported in `$XDG_CONFIG_HOME/tssh/tssh.conf` (or `~/.tssh.conf`, `C:\Users\your_name\.tssh.conf` on Windows):
+
+- `ConfigPath`: SSH configuration file. Default: `~/.ssh/config`.
 
   ```
-  # SSH configuration path, the default is ~/.ssh/config
   ConfigPath = ~/.ssh/config
+  ```
 
-  # Extended configuration path, the default is ~/.ssh/password
+- `ExConfigPath`: Extended configuration file. Default: `~/.ssh/password`.
+
+  ```
   ExConfigPath = ~/.ssh/password
+  ```
 
-  # The default path of the file dialog for trz uploading, the default is empty which opening the last path.
+- `DefaultUploadPath`: Initial directory shown in the file dialog when selecting files to upload. Defaults to the last-used directory.
+
+  ```
   DefaultUploadPath = ~/Downloads
+  ```
 
-  # The automatically save path for tsz downloading, the default is empty which poping up a folder dialog.
+- `DefaultDownloadPath`: Automatically save downloaded files to this directory instead of prompting each time. Leave empty to show the destination selection dialog for every incoming transfer.
+
+  ```
   DefaultDownloadPath = ~/Downloads
+  ```
 
-  # The global drag file upload command, note that the priority configured in ~/.ssh/config is higher.
+  > ⚠️ **Security Warning:** Avoid setting `DefaultDownloadPath` globally in `tssh.conf`, as it applies to all servers. If a server is compromised, an attacker could initiate file transfers and have files saved directly to the configured directory without prompting you to choose a destination. Existing files could also be overwritten if the attacker knows their filenames. Downloaded files are not executed automatically, but they could pose a security risk if you accidentally open or run them later.
+  >
+  > Leaving `DefaultDownloadPath` empty preserves the destination selection dialog for every incoming transfer. This gives you a chance to notice unexpected transfers and cancel them before any files are downloaded. If you need a default download path, configure it in your SSH config (such as `~/.ssh/config`) for specific trusted hosts only.
+
+- `AllowedAutoUploadDirs`: Directories allowed for automatic uploads without showing a file selection dialog. You can configure one or multiple paths separated by spaces. Wrap paths containing spaces in single or double quotes. Paths must be absolute or start with `~/`.
+
+  ```
+  AllowedAutoUploadDirs = ~/Downloads/ '/Users/username/My Documents/'
+  ```
+
+  > ⚠️ **Security Warning:** Avoid setting `AllowedAutoUploadDirs` globally in `tssh.conf`, as it applies to all servers. If a server is compromised and the attacker knows or can guess the absolute paths of the configured directories, they could request that the client automatically upload files from those directories without prompting you for confirmation. Configure this option in your SSH config (such as `~/.ssh/config`) for specific trusted hosts only, and limit the allowed directories to those actually needed by each host.
+
+- `DragFileUploadCommand`: Default command used for drag-and-drop file uploads. A per-host setting in SSH config takes precedence over this global setting.
+
+  ```
   DragFileUploadCommand = trz -y
+  ```
 
-  # The trzsz progress bar will gradient from the first color to the second color. Don't include `#`.
+- `ProgressColorPair`: Colors used for the progress bar gradient. Specify two colors without the `#` prefix.
+
+  ```
   ProgressColorPair = B14FFF 00FFA3
+  ```
 
-  # When searching and selecting servers with tssh, the theme and colors.
+- `ZmodemAutoRename`: Whether to automatically rename files when name conflicts occur during Zmodem (`rz`/`sz`) transfers. Valid values: `on`, `true`, `yes`, `1`, `off`, `false`, `no`, and `0`. Default: `no`.
+
+  ```
+  ZmodemAutoRename = no
+  ```
+
+- `PromptThemeLayout` and `PromptThemeColors`: Configure the layout and colors of the host selection prompt.
+
+  ```
   PromptThemeLayout = simple
   PromptThemeColors = {"active_host": "magenta|bold", "inactive_host": "magenta"}
+  ```
 
-  # When searching and selecting servers with tssh, the number of records displayed on each page, the default is 10.
+- `PromptPageSize`: Number of hosts displayed per page in the host selection prompt. Default: `10`.
+
+  ```
   PromptPageSize = 10
+  ```
 
-  # When searching and selecting servers with tssh, default is normal mode similar to vim. Configure to search mode as follows:
+- `PromptDefaultMode`: Default input mode in the host selection prompt. The default is `normal` (similar to Vim's normal mode). Set to `search` to start in search mode.
+
+  ```
   PromptDefaultMode = search
+  ```
 
-  # When searching and selecting servers with tssh, the items displayed in details. The default is as follows:
+- `PromptDetailItems`: Fields displayed in the host selection prompt. The default is:
+
+  ```
   PromptDetailItems = Alias Host Port User GroupLabels IdentityFile ProxyCommand ProxyJump RemoteCommand UdpMode TsshdPath
+  ```
 
-  # When searching and selecting servers with tssh, you can customize the cursor and selected icon:
+- `PromptCursorIcon` and `PromptSelectedIcon`: Customize the cursor and selected-host icons in the host selection prompt.
+
+  ```
   PromptCursorIcon = 🧨
   PromptSelectedIcon = 🍺
+  ```
 
-  # Auto set terminal title after login. It will not be reset after exiting. Please set PROMPT_COMMAND in local shell.
+- `PromptSearchPointer`: Cursor style in the search input of the host selection prompt. Set to `pipe` to display a vertical bar (`|`). The default is a solid block (`█`).
+
+  ```
+  PromptSearchPointer = pipe
+  ```
+
+- `SetTerminalTitle`: Automatically set the terminal title after login. The title is not reset after exiting. Configure `PROMPT_COMMAND` in your local shell. Set this to `rtt` to include the current connection RTT in the title (e.g. `server 12ms`).
+
+  ```
   SetTerminalTitle = yes
+  ```
 
-  # Use `ssh -G` to evaluate OpenSSH config, including `Match` blocks.
+- `UseOpenSSHConfig`: Use `ssh -G` to evaluate the OpenSSH configuration, including `Match` blocks. The login prompt evaluates every host alias, including commands in `Match exec`.
+
+  ```
   UseOpenSSHConfig = yes
+  ```
+
+- `FuzzyHostSelection`: Enable fuzzy matching for partially matched host names. When enabled, tssh displays a selection menu of possible matches. Default: `yes`.
+
+  ```
+  FuzzyHostSelection = yes
   ```
 
 ### Comments of Config
@@ -909,6 +998,18 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
   - If downloading the `tsshd` installation package fails, you can download and specify it through `--tsshd-bin-path /path/to/tsshd.tar.gz`.
   - Note: `--install-tsshd` does not support Windows server, and does not support jump server (unless using `ProxyJump`).
 
+- `ServerAliveInterval` works the same as OpenSSH by default: a keepalive is sent only when no data has been received from the server for the configured interval. If a proxy, firewall, or bastion only tracks client-to-server activity, continuous server output such as tmux status refreshes or log output prevents keepalives from being sent. Configure `ServerAliveAlways yes` to send a keepalive every `ServerAliveInterval` regardless of server output:
+
+  ```
+  Host server1
+    ServerAliveInterval 5
+    ServerAliveCountMax 6
+    # If configured in ~/.ssh/config, add `#!!` prefix to be compatible with openssh.
+    #!! ServerAliveAlways yes
+  ```
+
+- If `SetTerminalTitle = rtt` is set in `$XDG_CONFIG_HOME/tssh/tssh.conf` ( or `~/.tssh.conf` ), the terminal title will display the current connection RTT (round-trip time), for example: server 12ms. For non-UDP mode, `ServerAliveInterval` must also be configured for RTT to be displayed.
+
 - About changing the terminal title, it can be achieved without `tssh`. It only needs to be configured in the server's shell configuration file (such as `~/.bashrc`):
 
   ```sh
@@ -933,6 +1034,32 @@ trzsz-ssh ( tssh ) with [tsshd](https://github.com/trzsz/tsshd) also supports in
   Host xxx
     #!! DnsSrvName myhost.mydomain.com
   ```
+
+- Custom DNS Server: `tssh` can use a custom DNS server instead of the system resolver. This is useful when connecting through a VPN, testing internal DNS, or using public DNS services.
+
+  - Configure a default DNS server in `$XDG_CONFIG_HOME/tssh/tssh.conf` (or `~/.tssh.conf`):
+
+    ```
+    CustomDnsServer = 1.1.1.1
+    ```
+
+  - You can also specify it for a single connection:
+
+    ```sh
+    tssh --dns 8.8.8.8 server
+    ```
+
+  - You can also specify a custom port or use DNS over TCP:
+
+    ```
+    CustomDnsServer = tcp://1.1.1.1:5353
+    ```
+
+    ```sh
+    tssh --dns tcp://1.1.1.1:5353 server
+    ```
+
+  - If no port is specified, port `53` is used by default. The `--dns` option overrides `CustomDnsServer`.
 
 ### Reconnect Mode
 
@@ -976,6 +1103,7 @@ Host xxx
     #!! UdpMTU 1400
     #!! UdpSessionAttach no
     #!! UdpSessionName xxx
+    #!! UdpCompression zstd
 ```
 
 - `UdpMode`: `no` (the default: tssh works in TCP mode), `yes` (default protocol: `QUIC`), `QUIC` ([QUIC](https://github.com/quic-go/quic-go) protocol: faster speed), `KCP` ([KCP](https://github.com/xtaci/kcp-go) protocol: lower latency).
@@ -1003,6 +1131,24 @@ Host xxx
 - `UdpSessionAttach`: Defaults to `no`. When set to `yes`, it allows attaching to an existing session on the server. Meanwhile, the current session will also be made attachable, allowing you to re-attach to it later when logging in from other devices or networks.
 
 - `UdpSessionName`: Customizes the session name. This only takes effect when `UdpSessionAttach` is set to `yes` or when logging in with the `--attach` argument. If a session with this name already exists on the server, it will attach directly; if not, a new session with this name will be created for automatic attachment in future logins.
+
+- `UdpCompression`: Set to `zstd` to enable Zstandard compression for UDP session output. Defaults to `zstd` when supported by the server. Set to `none` to disable compression.
+
+### UDP Multiplexing
+
+- In UDP mode, `tssh` itself acts as the `ControlMaster` (OpenSSH is not involved), so later logins reuse the established UDP connection without a new SSH login or a new `tsshd` process:
+
+  ```sh
+  tssh --udp -M -S ~/.ssh/ctl-%C xxx        # the master: logs in normally and listens on the control socket
+  tssh -S ~/.ssh/ctl-%C xxx                 # further sessions, commands, -L / -R / -D forwards reuse the UDP connection
+  tssh -O check -S ~/.ssh/ctl-%C xxx        # check | exit | stop are supported for tssh and OpenSSH masters
+  ```
+
+  Or configure `ControlMaster auto` and `ControlPath` together with `UdpMode` in `~/.ssh/config`: the first `tssh xxx` becomes the master, the following ones are multiplexed automatically.
+
+- When the shell of the master exits while multiplexed clients are still connected, the master keeps running until they exit (press `Ctrl+C` to force exit). `tssh --udp -M -N xxx` keeps a master running without a shell. `ControlPersist` is not supported in UDP mode yet.
+
+- Only `tssh` can connect to a UDP master (mux proxy mode). OpenSSH clients such as `ssh -S`, `scp` and `rsync` (mux passenger mode) are not supported yet. X11 forwarding, agent forwarding, UDP port forwarding and `-R` with port `0` are not supported through the control socket.
 
 ### UDP Port Forwarding
 

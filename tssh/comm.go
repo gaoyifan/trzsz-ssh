@@ -27,6 +27,7 @@ package tssh
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -62,6 +63,7 @@ const (
 	kExitCodeOpenSession = 23
 	kExitCodeReconnect   = 24
 	kExitCodeAttachFail  = 25
+	kExitCodeCanceled    = 26
 
 	kExitCodeToolsError  = 101
 	kExitCodeTrzPreError = 102
@@ -77,6 +79,7 @@ const (
 	kExitCodeSignalKill  = 206
 	kExitCodeTmuxDetach  = 207
 	kExitCodeUdpDetach   = 208
+	kExitCodeMasterExit  = 209
 )
 
 var debugLogFile *os.File
@@ -503,7 +506,7 @@ func isRunningInRemoteSsh() bool {
 
 func convertSshTime(str string) (uint32, error) {
 	if str == "" {
-		return 0, fmt.Errorf("empty time string")
+		return 0, errors.New("empty time string")
 	}
 
 	var total uint32
@@ -545,11 +548,11 @@ func convertSshTime(str string) (uint32, error) {
 
 		// check overflow
 		if val != 0 && multiplier > math.MaxUint32/val {
-			return 0, fmt.Errorf("time value overflow")
+			return 0, errors.New("time value overflow")
 		}
 		val *= multiplier
 		if total > math.MaxUint32-val {
-			return 0, fmt.Errorf("total seconds overflow")
+			return 0, errors.New("total seconds overflow")
 		}
 		total += val
 	}
@@ -589,8 +592,23 @@ func formatSshTime(seconds uint32) string {
 	return string(buf)
 }
 
+var (
+	openSshOnce  sync.Once
+	openSshPath  string
+	openSshMajor int
+	openSshMinor int
+	openSshErr   error
+)
+
 // getOpenSSH returns a usable OpenSSH binary path and its (major, minor) version.
 func getOpenSSH() (string, int, int, error) {
+	openSshOnce.Do(func() {
+		openSshPath, openSshMajor, openSshMinor, openSshErr = findOpenSSH()
+	})
+	return openSshPath, openSshMajor, openSshMinor, openSshErr
+}
+
+func findOpenSSH() (string, int, int, error) {
 	re := regexp.MustCompile(`OpenSSH.*?_(\d+)\.(\d+)`)
 
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
@@ -621,7 +639,7 @@ func getOpenSSH() (string, int, int, error) {
 		}
 	}
 
-	return "", 0, 0, fmt.Errorf("no usable ssh found in PATH")
+	return "", 0, 0, errors.New("no usable ssh found in PATH")
 }
 
 func lookupHostWithTimeout(host string, timeout time.Duration) ([]string, error) {
@@ -655,8 +673,9 @@ func wildcardToRegexp(pattern string) string {
 
 // newFileUnlinker returns a thread-safe, idempotent cleanup function
 // that closes the provided resource and safely unlinks the Unix socket file.
-func newFileUnlinker(path string, closer io.Closer) func() error {
+func newFileUnlinker(path string, closer io.Closer) func() (bool, error) {
 	var once sync.Once
+	var removed bool
 	var closeErr error
 
 	// Snapshot the file information at creation time to prevent
@@ -666,7 +685,12 @@ func newFileUnlinker(path string, closer io.Closer) func() error {
 		warning("stat created file [%s] failed: %v", path, err)
 	}
 
-	cleanup := func() error {
+	// Disable automatic unlinking so cleanup can verify the file identity first.
+	if unixListener, ok := closer.(*net.UnixListener); ok && unixListener != nil {
+		unixListener.SetUnlinkOnClose(false)
+	}
+
+	cleanup := func() (bool, error) {
 		once.Do(func() {
 			// 1. Close the resource first.
 			if closer != nil {
@@ -693,11 +717,16 @@ func newFileUnlinker(path string, closer io.Closer) func() error {
 				warning("unlink file [%s] failed: %v", path, err)
 				return
 			}
+			removed = true
 			debug("unlink file [%s] successful", path)
 		})
-		return closeErr
+		return removed, closeErr
 	}
 
 	// Return the cleanup function to be used with defer.
 	return cleanup
+}
+
+func ptr[T any](v T) *T {
+	return &v
 }

@@ -161,7 +161,7 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
 
   </details>
 
-- 用 Go 直接安装（ 要求 go 1.25 以上 ）
+- 用 Go 直接安装（ 要求 go 1.26 以上 ）
 
   <details><summary><code>go install github.com/trzsz/trzsz-ssh/cmd/tssh@latest</code></summary>
 
@@ -177,7 +177,7 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
 
   </details>
 
-- 用 Go 自己编译（ 要求 go 1.25 以上 ）
+- 用 Go 自己编译（ 要求 go 1.26 以上 ）
 
   <details><summary><code>sudo make install</code></summary>
 
@@ -214,7 +214,7 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
 
 - 使用之前，需要配置好 `~/.ssh/config` ( Windows 是 `C:\Users\xxx\.ssh\config`, `xxx` 换成用户名 )。
 
-- 关于如何配置 `~/.ssh/config`，请参考 [openssh](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html) ( `Match` 中的 `exec` 暂时要参考下文配置 `UseOpenSSHConfig` 才支持 )，或参考 tssh wiki [SSH基本配置](https://github.com/trzsz/trzsz-ssh/wiki/SSH%E5%9F%BA%E6%9C%AC%E9%85%8D%E7%BD%AE)。
+- 关于如何配置 `~/.ssh/config`，请参考 [openssh](https://manpages.debian.org/bookworm/openssh-client/ssh_config.5.en.html)，或参考 tssh wiki [SSH基本配置](https://github.com/trzsz/trzsz-ssh/wiki/SSH%E5%9F%BA%E6%9C%AC%E9%85%8D%E7%BD%AE)。内置解析器支持 `Match all` 和单独的 `Match host`；其他条件、组合条件以及 `Match exec` 需要参考下文启用 `UseOpenSSHConfig`。
 
 - 直接无参数运行 `tssh` 命令就会打开登录界面，或者有除目标机器外的其他参数也会打开登录界面。
 
@@ -415,7 +415,7 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
     DragFileUploadCommand rz
   ```
 
-- 除了服务器，本地电脑也要安装 `lrzsz`，Windows 可以从 [lrzsz-win32](https://github.com/trzsz/lrzsz-win32/releases) 下载，解压并加到 `PATH` 环境变量中，也可以如下安装：
+- 除了服务器，本地电脑也要安装 `lrzsz`，Windows 可以从 [trzsz/lrzsz](https://github.com/trzsz/lrzsz/releases) 下载，解压并加到 `PATH` 环境变量中，也可以如下安装：
 
   ```
   scoop install lrzsz / choco install lrzsz / winget install lrzsz
@@ -428,7 +428,7 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
 - 可使用 `--upload-file` 参数在命令行中指定文件直接上传，在服务器后面 `cd` 到保存路径再指定 `rz` 命令及参数即可，如：
 
   ```sh
-  tssh --upload-file /path/to/file1 --upload-file /path/to/file2 xxx_server 'cd /tmp/ && rz -yeb'
+  tssh --zmodem --upload-file /path/to/file1 --upload-file /path/to/file2 xxx_server 'cd /tmp/ && rz -yeb'
   ```
 
 - 可在命令行中使用 `sz` 直接下载文件到本地，可一并使用 `--download-path` 参数指定本地保存的路径，如：
@@ -507,6 +507,28 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
       #!! ExpectSendText2 echo tssh expect\r  # 配置第二个自动输入（明文），需要指定 \r 才会发送回车
       # 以上 ExpectSendPass? 和 ExpectSendText? 只要二选一即可，若都配置则 ExpectSendPass? 的优先级更高
   ```
+
+- 支持配置 `ExpectRegex?`，以 Go 正则表达式的方式匹配服务器的原始输出，并捕获动态内容供后续输入引用，用法如下：
+
+  ```
+  Host bastion
+      #!! ExpectCount 3  # 配置自动交互的次数，默认是 0 即无自动交互
+      #!! ExpectRegex1 Opt>  # 配置第一个自动交互的正则表达式，与 ExpectPattern? 二选一，若都配置则优先使用 ExpectRegex?
+      #!! ExpectSendText1 ls 192.0.2.10\r  # 执行查询命令
+      #!! ExpectRegex2 (\d{3}):.*192\.0\.2\.10  # 匹配输出并捕获目标服务器的编号（如 006）
+      #!! ExpectSendText2 q\r  # 退出查询结果
+      #!! ExpectRegex3 Shell\]\$  # 匹配 Shell 提示符
+      #!! ExpectSendText3 open %1\r  # 引用 ExpectRegex2 的第一个捕获组，自动输入编号
+  ```
+
+  - `ExpectRegex?` 使用 Go 正则表达式语法，匹配服务器返回的原始输出，而不是 `--debug` 显示的转义后的输出。
+  - 捕获组编号在所有 `ExpectRegex?` 匹配之间全局递增，例如第一次匹配分配 `%1` 至 `%3`，第二次匹配从 `%4` 开始，编号一旦分配就不会改变。
+  - 编号大于 9 时使用 `%{10}` 这种写法，`%1` 与 `%{1}` 等价。
+  - 命名捕获组在所有匹配之间全局保留，可用 `%{name}` 引用，例如 `(?P<id>\d{3})`。跨步骤引用时建议使用命名捕获。
+  - `ExpectRegex?` 支持展开 `%h`、`%p`、`%r`、`%n`、`%l`、`%L`、`%j`，`%%` 表示一个普通的 `%`。展开值会作为字面量文本处理，其中的正则元字符会自动转义，例如 `%n` 展开为 `192.0.2.10` 时会转义为 `192\.0\.2\.10`，无需手写转义。
+  - 若同时配置了 `ExpectRegex?` 和 `ExpectPattern?`，则优先使用 `ExpectRegex?`。
+  - 若目标服务器的 IP 需要在命令行中指定，可以将 `Host` 别名配置为目标 IP，将 `HostName` 配置为堡垒机地址，然后在 `ExpectSendText?` 中使用 `%n`。
+  - 如果服务器返回的是 TUI 列表（使用 ESC 光标控制而不是换行），`.*` 会跨行匹配；可以用 `[^\x1b\r\n]*` 限定在同一行内。
 
 - 在每个 `ExpectPattern?` 匹配之前，如果遇到可选的匹配则自动输入，用法如下：
 
@@ -754,49 +776,116 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
 
 ### 个性配置
 
-- 支持在 `$XDG_CONFIG_HOME/tssh/tssh.conf` ( 或 `~/.tssh.conf`，Windows 是 `C:\Users\your_name\.tssh.conf` ）中进行以下自定义配置：
+支持在 `$XDG_CONFIG_HOME/tssh/tssh.conf`（或 `~/.tssh.conf`，Windows 下为 `C:\Users\your_name\.tssh.conf`）中进行以下自定义配置：
+
+- `ConfigPath`：SSH 配置文件路径，默认为 `~/.ssh/config`。
 
   ```
-  # SSH 配置路径，默认为 ~/.ssh/config
   ConfigPath = ~/.ssh/config
+  ```
 
-  # 扩展配置路径，默认为 ~/.ssh/password
+- `ExConfigPath`：扩展配置文件路径，默认为 `~/.ssh/password`。
+
+  ```
   ExConfigPath = ~/.ssh/password
+  ```
 
-  # trz 上传时，对话框打开的路径，为空时打开上次的路径， 默认为空
+- `DefaultUploadPath`：使用 `trz` 上传文件时，文件选择对话框默认打开的目录。默认为空，即打开上次使用的目录。
+
+  ```
   DefaultUploadPath = ~/Downloads
+  ```
 
-  # tsz 下载时，自动保存的路径，为空时弹出对话框手工选择，默认为空
+- `DefaultDownloadPath`：使用 `tsz` 下载文件时，自动保存文件的目录。默认为空，即每次接收文件时弹出目录选择对话框。
+
+  ```
   DefaultDownloadPath = ~/Downloads
+  ```
 
-  # 全局的拖拽文件上传命令，注意 ~/.ssh/config 中配置的优先级更高
+  > ⚠️ **安全警告：** 不建议在 `tssh.conf` 中全局配置 `DefaultDownloadPath`，因为该配置对所有服务器生效。如果某台服务器被攻击者控制，攻击者可能主动向你发起文件传输，文件会在无需你选择保存位置的情况下直接写入预设目录。如果攻击者知道已有文件的名称，还可能覆盖原有文件。下载的文件不会自动执行，但如果之后不慎打开或运行，仍可能带来安全风险。
+  >
+  > 将 `DefaultDownloadPath` 留空，可以保留每次接收文件时的目录选择对话框。当服务器发起非预期的文件传输时，你有机会察觉并取消传输，从而阻止文件下载到本地。如果确实需要设置默认下载目录，建议仅在 SSH 配置文件（例如 `~/.ssh/config`）中针对可信服务器单独配置。
+
+- `AllowedAutoUploadDirs`：配置允许自动上传（无需弹出文件选择对话框）的目录。可以配置一个或多个目录，多个目录使用空格分隔。如果路径中包含空格，请使用单引号或双引号将整个路径包裹起来。配置的路径必须是绝对路径，或者以 `~/` 开头。
+
+  ```
+  AllowedAutoUploadDirs = ~/Downloads/ '/Users/username/My Documents/'
+  ```
+
+  > ⚠️ **安全警告：** 不建议在 `tssh.conf` 中全局配置 `AllowedAutoUploadDirs`，因为该配置对所有服务器生效。如果某台服务器被攻击者控制，并且攻击者知道或能够猜到这些配置目录的绝对路径，就可能在无需你确认的情况下，请求客户端自动上传这些目录中的文件。建议仅在 SSH 配置文件（例如 `~/.ssh/config`）中针对可信服务器单独配置，并且只授权该服务器实际需要访问的目录。
+
+- `DragFileUploadCommand`：全局的拖拽文件上传命令。注意，`~/.ssh/config` 中针对单个服务器的配置优先级更高。
+
+  ```
   DragFileUploadCommand = trz -y
+  ```
 
-  # trzsz 进度条将从第一种颜色渐变到第二种颜色。注意不要带 `#`。
+- `ProgressColorPair`：配置 trzsz 进度条的渐变颜色，分别指定起始颜色和结束颜色。注意不要带 `#`。
+
+  ```
   ProgressColorPair = B14FFF 00FFA3
+  ```
 
-  # tssh 搜索和选择服务器时，配置主题风格和自定义颜色
+- `ZmodemAutoRename`：使用 Zmodem（`rz`/`sz`）传输文件时，遇到同名文件是否自动重命名。支持的值为 `on`、`true`、`yes`、`1`、`off`、`false`、`no` 和 `0`，默认为 `no`。
+
+  ```
+  ZmodemAutoRename = no
+  ```
+
+- `PromptThemeLayout` 和 `PromptThemeColors`：配置 tssh 搜索和选择服务器时的主题风格和颜色。
+
+  ```
   PromptThemeLayout = simple
   PromptThemeColors = {"active_host": "magenta|bold", "inactive_host": "magenta"}
+  ```
 
-  # tssh 搜索和选择服务器时，每页显示的记录数，默认为 10
+- `PromptPageSize`：配置 tssh 搜索和选择服务器时每页显示的主机数量，默认为 `10`。
+
+  ```
   PromptPageSize = 10
+  ```
 
-  # tssh 搜索和选择服务器时，默认是类似 vim 的 normal 模式，想默认进入搜索模式可如下配置：
+- `PromptDefaultMode`：配置 tssh 搜索和选择服务器时的默认输入模式。默认为 `normal`（类似 Vim 的 normal 模式），设置为 `search` 可默认进入搜索模式。
+
+  ```
   PromptDefaultMode = search
+  ```
 
-  # tssh 搜索和选择服务器时，详情中显示的配置列表，默认如下：
+- `PromptDetailItems`：配置 tssh 搜索和选择服务器时，详情中显示的配置项。默认为：
+
+  ```
   PromptDetailItems = Alias Host Port User GroupLabels IdentityFile ProxyCommand ProxyJump RemoteCommand UdpMode TsshdPath
+  ```
 
-  # tssh 搜索和选择服务器时，可以自定义光标和选中的图标：
+- `PromptCursorIcon` 和 `PromptSelectedIcon`：自定义 tssh 搜索和选择服务器时的光标图标和选中图标。
+
+  ```
   PromptCursorIcon = 🧨
   PromptSelectedIcon = 🍺
+  ```
 
-  # 登录后自动设置终端标题，退出后不会重置，你需要参考下文在本地 shell 中设置 PROMPT_COMMAND
+- `PromptSearchPointer`：配置 tssh 搜索和选择服务器时，搜索输入框的光标样式。设置为 `pipe` 时显示竖线（`|`），默认为实心方块（`█`）。
+
+  ```
+  PromptSearchPointer = pipe
+  ```
+
+- `SetTerminalTitle`：登录后自动设置终端标题。退出登录后不会恢复原来的标题，需要参考下文在本地 shell 中配置 `PROMPT_COMMAND`。设置为 `rtt` 时，会在标题中显示当前连接的 RTT（例如：`server 12ms`）。
+
+  ```
   SetTerminalTitle = yes
+  ```
 
-  # 使用 `ssh -G` 解析 OpenSSH 配置，包括 `Match` 规则
+- `UseOpenSSHConfig`：使用 `ssh -G` 解析 OpenSSH 配置，包括 `Match` 规则。登录界面会对每个主机别名进行求值，因此配置中的 `Match exec` 命令也会随之执行。
+
+  ```
   UseOpenSSHConfig = yes
+  ```
+
+- `FuzzyHostSelection`：启用目标主机部分匹配时的模糊选择功能。默认开启。当输入的目标主机存在模糊匹配项时，tssh 会显示候选主机选择菜单。
+
+  ```
+  FuzzyHostSelection = yes
   ```
 
 ### 配置注释
@@ -907,6 +996,18 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
   - 若下载 `tsshd` 的安装包失败，可以自行下载并通过 `--tsshd-bin-path /path/to/tsshd.tar.gz` 参数指定。
   - 注意：`--install-tsshd` 不支持 Windows 服务器，不支持跳板机（ 除非以 `ProxyJump` 跳过 ）。
 
+- `ServerAliveInterval` 默认与 OpenSSH 一致：只有连续指定秒数没有收到服务端数据时才发送保活。如果中间的代理、防火墙或堡垒机只统计客户端到服务端方向的活动，服务端持续输出（如 tmux 状态栏刷新、日志输出）会导致保活一直不发送。可以配置 `ServerAliveAlways yes`，让 `tssh` 每隔 `ServerAliveInterval` 固定发送一次保活：
+
+  ```
+  Host server1
+    ServerAliveInterval 5
+    ServerAliveCountMax 6
+    # 如果配置在 ~/.ssh/config 中，可以加上 `#!!` 前缀，以兼容标准 ssh
+    #!! ServerAliveAlways yes
+  ```
+
+- 如果在 `$XDG_CONFIG_HOME/tssh/tssh.conf` ( 或 `~/.tssh.conf` ) 中设置了 `SetTerminalTitle = rtt`，则会在终端标题中显示当前连接的 RTT（往返延迟），例如：server 12ms。非 UDP 模式要求设置 `ServerAliveInterval` 才会生效。
+
 - 关于修改终端标题，其实无需 `tssh` 就能实现，只要在服务器的 shell 配置文件中（如`~/.bashrc`）配置：
 
   ```sh
@@ -931,6 +1032,32 @@ trzsz-ssh ( tssh ) 与 [tsshd](https://github.com/trzsz/tsshd) 一起，适用�
   Host xxx
     #!! DnsSrvName myhost.mydomain.com
   ```
+
+- 自定义 DNS 服务器，`tssh` 支持使用自定义 DNS 服务器，而不是系统默认解析器。这对于使用 VPN、访问内网 DNS 或测试公共 DNS 服务都很有帮助。
+
+  - 可以在 `$XDG_CONFIG_HOME/tssh/tssh.conf`（或 `~/.tssh.conf`）中配置默认 DNS：
+
+    ```
+    CustomDnsServer = 1.1.1.1
+    ```
+
+  - 也可以仅针对当前连接指定：
+
+    ```sh
+    tssh --dns 8.8.8.8 server
+    ```
+
+  - 也支持指定自定义端口，或通过 TCP 进行 DNS 查询：
+
+    ```
+    CustomDnsServer = tcp://1.1.1.1:5353
+    ```
+
+    ```sh
+    tssh --dns tcp://1.1.1.1:5353 server
+    ```
+
+  - 如果未指定端口，则默认使用 `53`。命令行参数 `--dns` 的优先级高于 `CustomDnsServer`。
 
 ### 重连模式
 
@@ -974,6 +1101,7 @@ Host xxx
     #!! UdpMTU 1400
     #!! UdpSessionAttach no
     #!! UdpSessionName xxx
+    #!! UdpCompression zstd
 ```
 
 - `UdpMode`: `no` (默认为`no`: tssh 工作在 TCP 模式), `yes` (默认协议: `QUIC`), `QUIC` ([QUIC](https://github.com/quic-go/quic-go) 协议：速度更快), `KCP` ([KCP](https://github.com/xtaci/kcp-go) 协议：延迟更低).
@@ -1001,6 +1129,24 @@ Host xxx
 - `UdpSessionAttach`: 默认为 `no`。配置为 `yes` 时，允许附加到服务器上已存在的会话；同时，本次登录的会话也会运行在可附加模式下，支持后续在其他设备或网络下重新登录时附加。
 
 - `UdpSessionName`: 自定义会话名称。仅在 `UdpSessionAttach` 配置为 `yes` 或通过 `--attach` 参数登录时生效。若服务器端已存在该名称的会话，将直接附加；若不存在，则以此名称创建新会话，供后续登录时自动附加。
+
+- `UdpCompression`：设置为 `zstd` 时，启用 UDP 会话输出的 Zstandard 压缩。服务端支持时默认使用 `zstd`。设置为 `none` 可禁用压缩。
+
+### UDP 多路复用
+
+- 在 UDP 模式下，`tssh` 本身充当 `ControlMaster`（不涉及 OpenSSH），因此后续登录会复用已建立的 UDP 连接，无需重新进行 SSH 登录或启动新的 `tsshd` 进程：
+
+  ```sh
+  tssh --udp -M -S ~/.ssh/ctl-%C xxx        # 主连接：正常登录并监听控制套接字
+  tssh -S ~/.ssh/ctl-%C xxx                 # 后续会话、命令、-L / -R / -D 端口转发均可复用此 UDP 连接
+  tssh -O check -S ~/.ssh/ctl-%C xxx        # 支持对 tssh 和 OpenSSH 主连接执行 check、exit、stop
+  ```
+
+  或者在 `~/.ssh/config` 中将 `ControlMaster auto`、`ControlPath` 与 `UdpMode` 配合配置：第一次执行 `tssh xxx` 会自动成为主连接，后续连接将自动进行多路复用。
+
+- 当多路复用客户端仍处于连接状态而主连接的 shell 退出时，主连接将继续运行，直到所有客户端退出（按 `Ctrl+C` 可强制退出）。`tssh --udp -M -N xxx` 可保持主连接在没有 shell 的情况下运行。目前 UDP 模式下尚不支持 `ControlPersist`。
+
+- 目前仅支持 `tssh` 连接到 UDP 主连接（多路复用代理模式）。暂不支持诸如 `ssh -S`、`scp` 和 `rsync` 等 OpenSSH 客户端（多路复用乘客模式）。通过控制套接字暂不支持 X11 转发、Agent 转发、UDP 端口转发以及端口为 `0` 的 `-R` 转发。
 
 ### UDP 端口转发
 

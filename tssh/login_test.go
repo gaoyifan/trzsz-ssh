@@ -25,10 +25,31 @@ SOFTWARE.
 package tssh
 
 import (
+	"net"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestConnWithTimeoutUpdatesLastServerAliveTime(t *testing.T) {
+	original := lastServerAliveTime.Load()
+	defer lastServerAliveTime.Store(original)
+	lastServerAliveTime.Store(0)
+
+	server, client := net.Pipe()
+	defer func() { _ = server.Close() }()
+	defer func() { _ = client.Close() }()
+
+	conn := &connWithTimeout{Conn: client, firstRead: false}
+	go func() { _, _ = server.Write([]byte("x")) }()
+
+	buf := make([]byte, 1)
+	n, err := conn.Read(buf)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.NotZero(t, lastServerAliveTime.Load())
+}
 
 func TestParseDestination(t *testing.T) {
 	assert := assert.New(t)
@@ -50,6 +71,8 @@ func TestParseDestination(t *testing.T) {
 	assertDestEqual("dest:", "", "dest", "")
 	assertDestEqual("@dest:", "", "dest", "")
 	assertDestEqual("user@dest", "user", "dest", "")
+	assertDestEqual("a@a.com@dest", "a@a.com", "dest", "")
+	assertDestEqual("a@a.com@dest:2222", "a@a.com", "dest", "2222")
 	assertDestEqual("dest:1022", "", "dest", "1022")
 	assertDestEqual("user@dest:1022", "user", "dest", "1022")
 

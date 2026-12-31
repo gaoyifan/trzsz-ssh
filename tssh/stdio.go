@@ -47,6 +47,9 @@ func writeAll(dst io.Writer, data []byte) error {
 		if err != nil {
 			return err
 		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
 		m += n
 	}
 	return nil
@@ -62,6 +65,7 @@ func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar 
 		return
 	}
 
+	var foregroundEIO bool
 	var enterPressedFlag bool
 	var enterPressedTime time.Time
 
@@ -69,6 +73,7 @@ func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar 
 	for {
 		n, err := reader.Read(buffer)
 		if n > 0 {
+			foregroundEIO = false
 			if enableDebugLogging {
 				if ch := stdinInputChan.Load(); ch != nil {
 					*ch <- append([]byte(nil), buffer[:n]...)
@@ -110,6 +115,35 @@ func forwardInput(reader io.Reader, writer io.WriteCloser, win bool, escapeChar 
 			return
 		}
 		if err != nil {
+			if sshConn.terminal != nil && isBackgroundReadError(err) {
+				debug("stdin read failed with EIO; checking foreground state: %v", err)
+
+				waited, waitErr := sshConn.terminal.waitUntilForeground()
+				if waitErr != nil {
+					warning("wait for foreground failed: %v", waitErr)
+					return
+				}
+
+				if !waited {
+					// The process was already in the foreground when checked.
+					// Allow one retry in case the background read error raced
+					// with the transition back to the foreground.
+					if foregroundEIO {
+						warning("stdin read failed with EIO while in foreground: %v", err)
+						return
+					}
+
+					foregroundEIO = true
+					debug("stdin read failed with EIO while already in foreground; retrying once")
+				} else {
+					// The process was confirmed to be in the background, or
+					// recovery required waiting for the foreground monitor.
+					foregroundEIO = false
+					debug("process returned to foreground after waiting")
+				}
+
+				continue
+			}
 			return
 		}
 	}
@@ -144,19 +178,19 @@ func forwardOutput(reader io.Reader, writer io.WriteCloser, win, tty bool) {
 func wrapStdIO(serverIn io.WriteCloser, serverOut, serverErr io.Reader, escapeChar byte, escapeTime time.Duration, sshConn *sshConnection) {
 	win := runtime.GOOS == "windows"
 	if serverIn != nil {
-		go forwardInput(os.Stdin, serverIn, win, escapeChar, escapeTime, sshConn)
+		go forwardInput(os.Stdin, serverIn, win && isTerminalFd(os.Stdin.Fd()), escapeChar, escapeTime, sshConn)
 	}
 
 	if serverOut != nil {
 		outputWaitGroup.Go(func() {
-			forwardOutput(serverOut, os.Stdout, win, sshConn.tty)
+			forwardOutput(serverOut, os.Stdout, win && isTerminalFd(os.Stdout.Fd()), sshConn.tty)
 			debug("ssh session stdout forward completed")
 		})
 	}
 	if serverErr != nil {
 		outputWaitGroup.Go(func() {
 			beginTime := time.Now()
-			forwardOutput(serverErr, os.Stderr, win, sshConn.tty)
+			forwardOutput(serverErr, os.Stderr, win && isTerminalFd(os.Stderr.Fd()), sshConn.tty)
 			if enableDebugLogging {
 				debug("ssh session stderr forward completed")
 				if tmuxDebugPaneID == "" && time.Since(beginTime) < 3*time.Second {
@@ -181,7 +215,7 @@ func getEscapeConfig(args *sshArgs) (byte, time.Duration) {
 
 	escapeChar := byte('~')
 	if escCh := getOptionConfig(args, "EscapeChar"); escCh != "" {
-		if strings.ToLower(escCh) == "none" {
+		if strings.EqualFold(escCh, "none") {
 			consoleEscapeTime = 0
 		} else if len(escCh) == 2 && escCh[0] == '^' {
 			b := escCh[1]
